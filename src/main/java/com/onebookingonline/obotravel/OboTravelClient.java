@@ -32,7 +32,6 @@ import com.onebookingonline.obotravel.model.TripIdeas;
 import com.onebookingonline.obotravel.model.TripPlan;
 import com.onebookingonline.obotravel.model.Weekends;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.http.HttpClient;
@@ -47,6 +46,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -450,38 +453,38 @@ public final class OboTravelClient {
             request.header("X-OBO-Key", apiKey);
         }
 
-        HttpResponse<InputStream> response;
+        // The whole call, from sending to the last byte of the body, is bounded
+        // by the timeout: the body is collected by CappedBody, and the wait for
+        // it is a timed wait that cancels the exchange when the time is up.
+        CompletableFuture<HttpResponse<byte[]>> future =
+                http.sendAsync(request.build(), info -> CappedBody.handle(info, maxResponseBytes));
+        HttpResponse<byte[]> response;
         try {
-            response = http.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
-        } catch (IOException e) {
-            throw networkError(e);
+            response = future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            throw new TransportException(ErrorCodes.TIMEOUT, "the request timed out", 0, true);
         } catch (InterruptedException e) {
+            future.cancel(true);
             Thread.currentThread().interrupt();
             throw new TransportException(ErrorCodes.INTERRUPTED, "the call was interrupted", 0, false);
+        } catch (ExecutionException e) {
+            throw failure(e.getCause());
         }
 
         int status = response.statusCode();
         HttpHeaders headers = response.headers();
-        byte[] data;
-        try (InputStream in = response.body()) {
-            if (status >= 300 && status < 400) {
-                throw new TransportException(ErrorCodes.REDIRECT, "the server answered with a redirect (HTTP "
-                        + status + "); redirects are not followed", status, false);
-            }
-            if (status == 401) {
-                throw new TransportException(ErrorCodes.INVALID_API_KEY,
-                        "the server did not accept the API key (HTTP 401)", status, false);
-            }
-            long declared = headers.firstValueAsLong("Content-Length").orElse(-1L);
-            if (declared > maxResponseBytes) {
-                throw tooLarge(status);
-            }
-            data = in == null ? new byte[0] : in.readNBytes(maxResponseBytes + 1);
-            if (data.length > maxResponseBytes) {
-                throw tooLarge(status);
-            }
-        } catch (IOException e) {
-            throw networkError(e);
+        if (status >= 300 && status < 400) {
+            throw new TransportException(ErrorCodes.REDIRECT, "the server answered with a redirect (HTTP "
+                    + status + "); redirects are not followed", status, false);
+        }
+        if (status == 401) {
+            throw new TransportException(ErrorCodes.INVALID_API_KEY,
+                    "the server did not accept the API key (HTTP 401)", status, false);
+        }
+        byte[] data = response.body() == null ? new byte[0] : response.body();
+        if (data.length > maxResponseBytes) {
+            throw tooLarge(status);
         }
 
         String retryAfter = headers.firstValue("Retry-After").orElse(null);
@@ -513,6 +516,19 @@ public final class OboTravelClient {
      * The message of the network layer is dropped on purpose: it can repeat
      * request details. Only the kind of failure is kept.
      */
+    private TransportException failure(Throwable cause) {
+        for (Throwable t = cause; t != null; t = t.getCause()) {
+            if (t instanceof CappedBody.TooLarge tooLarge) {
+                return tooLarge(tooLarge.status);
+            }
+        }
+        if (cause instanceof IOException io) {
+            return networkError(io);
+        }
+        return new TransportException(ErrorCodes.NETWORK_ERROR, "could not reach the server ("
+                + (cause == null ? "unknown" : cause.getClass().getSimpleName()) + ")", 0, true);
+    }
+
     private static TransportException networkError(IOException e) {
         if (e instanceof HttpTimeoutException) {
             return new TransportException(ErrorCodes.TIMEOUT, "the request timed out", 0, true);
@@ -556,9 +572,9 @@ public final class OboTravelClient {
         }
 
         /**
-         * The time one call may take until the answer starts. Default 30
-         * seconds; it must be positive. It is also the connect timeout of the
-         * HttpClient this client builds.
+         * The time one call may take, from sending to the last byte of the
+         * answer. Default 30 seconds; it must be positive. It is also the
+         * connect timeout of the HttpClient this client builds.
          */
         public Builder timeout(Duration timeout) {
             this.timeout = timeout;
@@ -589,7 +605,8 @@ public final class OboTravelClient {
 
         /**
          * The HttpClient to send with, mainly for tests. It must be built
-         * with {@code HttpClient.Redirect.NEVER}.
+         * with {@code HttpClient.Redirect.NEVER}. Its proxy, authenticator
+         * and cookie handler apply to every call.
          */
         public Builder httpClient(HttpClient httpClient) {
             this.httpClient = httpClient;

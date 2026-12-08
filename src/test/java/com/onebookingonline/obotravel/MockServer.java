@@ -51,7 +51,9 @@ public final class MockServer implements AutoCloseable {
         /** HTTP 200 with a body over 8 MB and no Content-Length. */
         OVERSIZED,
         /** HTTP 202 with no body for every message, as for a notification. */
-        ACCEPTED
+        ACCEPTED,
+        /** HTTP 200, the start of a body, then nothing for five seconds. */
+        STALLED
     }
 
     /** One recorded request. */
@@ -233,6 +235,20 @@ public final class MockServer implements AutoCloseable {
                 ex.getResponseHeaders().set("Content-Type", "application/json");
                 ex.sendResponseHeaders(200, bad.length);
                 ex.getResponseBody().write(bad);
+                return;
+            }
+            if (m == Mode.STALLED) {
+                ex.getResponseHeaders().set("Content-Type", "application/json");
+                ex.sendResponseHeaders(200, 0);
+                OutputStream out = ex.getResponseBody();
+                try {
+                    out.write("{\"jsonrpc\":\"2.0\",".getBytes(StandardCharsets.US_ASCII));
+                    out.flush();
+                    Thread.sleep(5000);
+                    out.close();
+                } catch (IOException | InterruptedException e) {
+                    // The client gave up at its timeout.
+                }
                 return;
             }
             if (m == Mode.OVERSIZED) {

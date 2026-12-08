@@ -28,17 +28,24 @@ import com.onebookingonline.obotravel.args.FindCheapestWeekendsArgs;
 import com.onebookingonline.obotravel.args.SearchDestinationsArgs;
 import com.onebookingonline.obotravel.model.DestinationCandidate;
 import com.onebookingonline.obotravel.model.Weekend;
+import java.util.List;
 
 OboTravelClient client = OboTravelClient.create();
 
-DestinationCandidate place = client.searchDestinations(
-        SearchDestinationsArgs.builder().query("Lisbon").build()).candidates().get(0);
+List<DestinationCandidate> found = client.searchDestinations(
+        SearchDestinationsArgs.builder().query("Lisbon").build()).candidates();
+if (found == null || found.isEmpty()) {
+    return;
+}
+DestinationCandidate place = found.get(0);
 System.out.println(place.name() + " " + place.destinationId());
 
-for (Weekend w : client.findCheapestWeekends(FindCheapestWeekendsArgs.builder()
-        .destinationId(place.destinationId()).weeks(8).build()).weekends()) {
+List<Weekend> weekends = client.findCheapestWeekends(FindCheapestWeekendsArgs.builder()
+        .destinationId(place.destinationId()).weeks(8).build()).weekends();
+for (Weekend w : weekends == null ? List.<Weekend>of() : weekends) {
     // Indicative totals from tracked prices: confirm with searchHotels.
-    System.out.println(w.checkIn() + " to " + w.checkOut() + " " + w.price().text());
+    String price = w.price() == null ? "no price" : w.price().text();
+    System.out.println(w.checkIn() + " to " + w.checkOut() + " " + price);
 }
 ```
 
@@ -70,7 +77,7 @@ OboTravelClient client = OboTravelClient.builder()
 - `client.callTool(name, Map)` is the generic path. It returns a `ToolResult` with `structured()` (a `JsonNode`), `text()`, `correlationId()` and `raw()`.
 - `listTools()`, `ping()`, `initialize()` and `notify(method)` are there too. You do not need to call `initialize()` first: the server is stateless.
 - Results carry links to the website (`bookingUrl`, `hotelUrl`, `searchUrl`, `plannerUrl`). Show them or pass them on exactly as received.
-- `searchHotels` returns one page per call. For the next page, call it again yourself with `offset(result.nextOffset())`.
+- `searchHotels` returns one page per call. When `result.nextOffset()` is not null, there is a next page: call it again yourself with `offset(result.nextOffset())`. On the last page it is null.
 - Each method sends exactly one HTTP request. A client is safe for use from several threads.
 
 ## Errors and limits
@@ -102,16 +109,20 @@ try {
 | Network failure, timeout | `TransportException`, `NETWORK_ERROR`, `TIMEOUT` | yes |
 | JSON-RPC errors such as -32700 (HTTP 400) | `TransportException`, `RPC_ERROR` | no |
 | Bad JSON, a redirect, an answer over the size cap | `TransportException`, `INVALID_RESPONSE`, `REDIRECT`, `RESPONSE_TOO_LARGE` | no |
+| The calling thread was interrupted (the interrupt flag is set again) | `TransportException`, `INTERRUPTED` | no |
+| Arguments that cannot be encoded; nothing was sent | `TransportException`, `INVALID_ARGUMENTS` | no |
 
 The limits count per IP address: all requests together and, separately, the live price tools, each per minute and per day; some live tools count as more than one call. The tool reference linked above has the figures. A personal key, created by a signed-in user on the website's developer page, makes the limits count per key instead.
 
 The client never calls again by itself and never waits. When an exception is retryable, deciding whether and when to call again is up to you; `retryAfter()` carries the server's hint when it sent one.
 
-The timeout covers a call until the answer starts (it is the `HttpRequest` timeout and the connect timeout); the answer body is then read up to the size cap.
+The timeout covers the whole call, from sending to the last byte of the answer; a server that stops in the middle of an answer ends in `TIMEOUT`. It is also the connect timeout of the `HttpClient` the client builds.
 
 ## The personal key
 
 The key is optional. It is taken only from `apiKey(...)` on the builder, kept in a private final field of the client and sent as the `X-OBO-Key` header. `toString()` says only whether one is set, and no exception message contains it: a network failure is replaced by a fixed text and a code, and its original exception is not attached. `build()` refuses a key when the base URL is plain http to anything other than localhost, 127.0.0.1 or ::1. Redirects are never followed (a 3xx is an error, and an `HttpClient` you pass in must use `Redirect.NEVER`), so the header is never sent to another address. The client never reads a key from a file or the environment.
+
+Two things are yours to keep clean: `toString()` and `baseUrl()` show the base URL as you gave it, so do not put a secret in it; and an `HttpClient` you pass in brings its own proxy, authenticator and cookie handler, which then apply to every call.
 
 ## What this does not do
 

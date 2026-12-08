@@ -231,6 +231,19 @@ class ErrorsTest {
     }
 
     @Test
+    void aStalledBodyEndsAtTheTimeout() {
+        mock.setMode(MockServer.Mode.STALLED);
+        OboTravelClient c = OboTravelClient.builder().baseUrl(mock.url()).timeout(java.time.Duration.ofMillis(700)).build();
+        long start = System.nanoTime();
+        TransportException e = assertThrows(TransportException.class, () -> c.ping());
+        long millis = (System.nanoTime() - start) / 1_000_000;
+        assertEquals(ErrorCodes.TIMEOUT, e.code());
+        assertTrue(e.isRetryable());
+        assertTrue(millis < 3000, "the call ended after " + millis + " ms");
+        TestSupport.assertOneRequest(mock);
+    }
+
+    @Test
     void timeoutAndNetworkFailures() {
         TestSupport.FailingHttpClient timeout = new TestSupport.FailingHttpClient(new HttpTimeoutException("request timed out"));
         OboTravelClient a = OboTravelClient.builder().baseUrl("https://example.invalid/mcp").httpClient(timeout).build();

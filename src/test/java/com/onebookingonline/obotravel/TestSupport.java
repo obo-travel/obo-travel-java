@@ -46,7 +46,7 @@ final class TestSupport {
         assertEquals(1, mock.requests().size(), "exactly one request per call");
     }
 
-    /** An HttpClient that never sends anything and throws the given exception from send. */
+    /** An HttpClient that never sends anything and fails every send with the given exception. */
     static final class FailingHttpClient extends HttpClient {
         final AtomicInteger sends = new AtomicInteger();
         private final IOException toThrow;
@@ -110,7 +110,8 @@ final class TestSupport {
         @Override
         public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request,
                                                                 HttpResponse.BodyHandler<T> handler) {
-            throw new UnsupportedOperationException();
+            sends.incrementAndGet();
+            return CompletableFuture.failedFuture(toThrow);
         }
 
         @Override
