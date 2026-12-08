@@ -1,0 +1,23 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # Each job runs in the official Maven image of one Java version. Maven
+    # downloads the pinned dependencies and plugins from Maven Central.
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["maven:3.9-eclipse-temurin-17", "maven:3.9-eclipse-temurin-21"]
+    steps:
+      - uses: actions/checkout@v5
+      - name: mvn verify
+        run: mvn -B -ntp verify
