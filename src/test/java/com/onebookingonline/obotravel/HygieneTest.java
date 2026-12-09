@@ -46,7 +46,7 @@ class HygieneTest {
         }
         String license = read(ROOT.resolve("LICENSE"));
         assertTrue(license.startsWith("MIT License"));
-        assertTrue(license.contains("Copyright (c) 2026 One Booking Online"));
+        assertTrue(license.contains("Copyright (c) 2026 OneBookingOnline.com"));
     }
 
     @Test
